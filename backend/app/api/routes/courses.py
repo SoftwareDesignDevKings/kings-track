@@ -295,6 +295,51 @@ def _topic_confidence(available_marks: float, exam_count: int) -> str:
     return "low"
 
 
+def _add_gradeo_topic_evidence(
+    aggregates: dict, topics: list[str], mark, marks_available, exam_id, key=lambda topic: topic
+) -> None:
+    """Split one marked question part equally across its topics and add each share to *aggregates*.
+
+    *key* maps a topic name to the aggregate key, so callers can group by more than the topic name.
+    Used by: course and course group topic bands, study focus integration.
+    """
+    share_count = len(topics)
+    earned_share = float(mark) / share_count
+    available_share = float(marks_available) / share_count
+    for topic in topics:
+        topic_data = aggregates.setdefault(
+            key(topic),
+            {
+                "earned_marks": 0.0,
+                "available_marks": 0.0,
+                "exam_ids": set(),
+                "part_count": 0,
+            },
+        )
+        topic_data["earned_marks"] += earned_share
+        topic_data["available_marks"] += available_share
+        topic_data["exam_ids"].add(exam_id)
+        topic_data["part_count"] += 1
+
+
+def _summarise_gradeo_topic(aggregate: dict) -> dict | None:
+    """Turn one topic aggregate into its score, predicted band and confidence. None when no marks are available."""
+    available_marks = aggregate["available_marks"]
+    if available_marks <= 0:
+        return None
+    score_pct = aggregate["earned_marks"] / available_marks
+    exam_count = len(aggregate["exam_ids"])
+    return {
+        "score_pct": score_pct,
+        "predicted_band": _predicted_band(score_pct),
+        "confidence": _topic_confidence(available_marks, exam_count),
+        "earned_marks": aggregate["earned_marks"],
+        "available_marks": available_marks,
+        "exam_count": exam_count,
+        "part_count": aggregate["part_count"],
+    }
+
+
 async def _get_course_list(db: AsyncSession) -> list[dict]:
     """Shared helper: fetch all whitelisted courses with summary stats."""
     whitelist = await get_effective_whitelist(db)
@@ -1099,16 +1144,9 @@ async def get_course_group_gradeo_topic_bands(group_code: str, db: AsyncSession 
         topics = _split_csv_list(topics_raw)
         if not topics:
             continue
-        share_count = len(topics)
-        earned_share = float(mark) / share_count
-        available_share = float(marks_available) / share_count
-        for topic in topics:
-            topic_data = student_aggregates.setdefault(user_id, {}).setdefault(
-                topic, {"earned_marks": 0.0, "available_marks": 0.0, "exam_ids": set(), "part_count": 0})
-            topic_data["earned_marks"] += earned_share
-            topic_data["available_marks"] += available_share
-            topic_data["exam_ids"].add(marking_session_id)
-            topic_data["part_count"] += 1
+        _add_gradeo_topic_evidence(
+            student_aggregates.setdefault(user_id, {}), topics, mark, marks_available, marking_session_id
+        )
 
     students = []
     for row in students_raw:
@@ -1117,18 +1155,11 @@ async def get_course_group_gradeo_topic_bands(group_code: str, db: AsyncSession 
         for topic_name, aggregate in sorted(
             student_aggregates.get(user_id, {}).items(), key=lambda item: _natural_sort_key(item[0])
         ):
-            available_marks = aggregate["available_marks"]
-            if available_marks <= 0:
+            summary = _summarise_gradeo_topic(aggregate)
+            if summary is None:
                 continue
-            score_pct = aggregate["earned_marks"] / available_marks
-            exam_count = len(aggregate["exam_ids"])
-            topics[topic_name] = {
-                "score_pct": score_pct, "predicted_band": _predicted_band(score_pct),
-                "confidence": _topic_confidence(available_marks, exam_count),
-                "earned_marks": aggregate["earned_marks"], "available_marks": available_marks,
-                "exam_count": exam_count, "part_count": aggregate["part_count"],
-            }
-            topic_student_scores.setdefault(topic_name, []).append(score_pct)
+            topics[topic_name] = summary
+            topic_student_scores.setdefault(topic_name, []).append(summary["score_pct"])
         students.append({"id": user_id, "name": name, "sortable_name": sortable_name, "topics": topics})
 
     # Sort by sortable_name after DISTINCT ON dedup
@@ -1652,23 +1683,9 @@ async def get_gradeo_topic_bands(course_id: int, db: AsyncSession = Depends(get_
         topics = _split_csv_list(topics_raw)
         if not topics:
             continue
-        share_count = len(topics)
-        earned_share = float(mark) / share_count
-        available_share = float(marks_available) / share_count
-        for topic in topics:
-            topic_data = student_aggregates.setdefault(user_id, {}).setdefault(
-                topic,
-                {
-                    "earned_marks": 0.0,
-                    "available_marks": 0.0,
-                    "exam_ids": set(),
-                    "part_count": 0,
-                },
-            )
-            topic_data["earned_marks"] += earned_share
-            topic_data["available_marks"] += available_share
-            topic_data["exam_ids"].add(marking_session_id)
-            topic_data["part_count"] += 1
+        _add_gradeo_topic_evidence(
+            student_aggregates.setdefault(user_id, {}), topics, mark, marks_available, marking_session_id
+        )
 
     students = []
     for row in students_raw:
@@ -1677,21 +1694,11 @@ async def get_gradeo_topic_bands(course_id: int, db: AsyncSession = Depends(get_
         for topic_name, aggregate in sorted(
             student_aggregates.get(user_id, {}).items(), key=lambda item: _natural_sort_key(item[0])
         ):
-            available_marks = aggregate["available_marks"]
-            if available_marks <= 0:
+            summary = _summarise_gradeo_topic(aggregate)
+            if summary is None:
                 continue
-            score_pct = aggregate["earned_marks"] / available_marks
-            exam_count = len(aggregate["exam_ids"])
-            topics[topic_name] = {
-                "score_pct": score_pct,
-                "predicted_band": _predicted_band(score_pct),
-                "confidence": _topic_confidence(available_marks, exam_count),
-                "earned_marks": aggregate["earned_marks"],
-                "available_marks": available_marks,
-                "exam_count": exam_count,
-                "part_count": aggregate["part_count"],
-            }
-            topic_student_scores.setdefault(topic_name, []).append(score_pct)
+            topics[topic_name] = summary
+            topic_student_scores.setdefault(topic_name, []).append(summary["score_pct"])
 
         students.append(
             {
