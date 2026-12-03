@@ -44,6 +44,9 @@ class Settings(BaseSettings):
     # Cron / sync security
     cron_secret: str = ""
 
+    # Study focus integration (server-to-server, read-only). Empty or under 32 characters keeps the route disabled.
+    study_focus_api_key: str = ""
+
     # Environment & deployment
     environment: str = "development"
     deployment_target: str = "vercel"

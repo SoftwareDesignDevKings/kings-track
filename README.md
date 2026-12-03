@@ -75,6 +75,7 @@ npm run dev
 | `LOCAL_DEV_USER_EMAIL` | Dev user email (when `AUTH_MODE=local`) | `admin@local.dev` |
 | `LOCAL_DEV_USER_ROLE` | Dev user role (when `AUTH_MODE=local`) | `admin` |
 | `SYNC_INTERVAL_HOURS` | Background sync interval | `24` |
+| `STUDY_FOCUS_API_KEY` | Shared secret for the study focus integration (at least 32 random characters); empty keeps it disabled | |
 
 ### Frontend
 
@@ -113,6 +114,19 @@ CI runs both suites on every PR and push to `main`.
 | `GET` | `/admin/whitelist` | List whitelisted courses |
 | `POST` | `/admin/whitelist` | Add course to whitelist |
 | `DELETE` | `/admin/whitelist/:id` | Remove from whitelist |
+| `POST` | `/api/integrations/study-focus` | Weakest Gradeo topics per student (server-to-server, see below) |
+
+## Study focus integration
+
+`POST /api/integrations/study-focus` lets the Kings-Talloc server ask, for up to 60 student emails, which Gradeo topics each student is weakest in. It is read-only and server-to-server: it does not use the browser sign-in, and `AUTH_MODE` does not affect it.
+
+- **Returns**, per matched email (lower-cased, in request order): up to 5 weakest topics (topic, syllabus, score %, predicted band, confidence, exam and part counts, marks available) and, per topic, up to 2 lowest-scoring question parts (exam, question, part, mark, marks available, outcomes, link). `last_result_at` is the latest exam date (exam session end date, else start date) among the results used, or `null` when none has a date. Emails with no single matching student in a whitelisted course are listed under `unmatched`.
+- **Which results count**: only Gradeo classes mapped to a whitelisted course (in `gradeo_class_mappings`, one of the student's own whitelisted courses) are used. A whitelisted course without a mapping contributes nothing. This is stricter than the dashboard's topic bands, which also fall back to classes found through imported results. Each exam sitting counts, so a bank question that appears in two exams counts twice.
+- **Numbers**: a question part tagged with several topics has its mark and marks split equally between them, as on the dashboard. `score_pct` is rounded to one decimal place for display; the predicted band and confidence are worked out from the unrounded score.
+- **Never returns** student names, SIS ids, any email other than the ones asked for, marker feedback or marker names, class averages, or anything about students who were not asked for. Responses (including errors) are sent with `Cache-Control: no-store`, validation errors list only field locations and messages (never the submitted values), and the server logs only counts, timing and error class names.
+- **Key**: set `STUDY_FOCUS_API_KEY` to at least 32 random characters (for example `python -c "import secrets; print(secrets.token_urlsafe(48))"`) in the backend environment, and give the same value to the Talloc server, which sends it in the `X-Integration-Key` header. Surrounding whitespace is trimmed. A missing or wrong key gets `401`. The key is checked before the request body is read.
+- **Disabled until the key is set**: while `STUDY_FOCUS_API_KEY` is empty or shorter than 32 characters the route answers `503` to everyone (a too-short key logs one warning, without the key).
+- **Limits**: request bodies over 16 kB get `413`; a database failure gets `500 {"detail": "Study focus is unavailable"}`.
 
 ## Database migrations
 

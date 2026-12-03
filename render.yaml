@@ -25,3 +25,5 @@ services:
         sync: false
       - key: SUPABASE_URL
         sync: false
+      - key: STUDY_FOCUS_API_KEY
+        sync: false
